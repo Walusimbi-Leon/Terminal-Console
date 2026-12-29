@@ -112,7 +112,7 @@ jobs:
           $outDir = New-Item -Type Directory "_artifacts" -Force
           $XamlAppxPath = (Get-Item "src\cascadia\CascadiaPackage\AppPackages\*\Dependencies\x64\Microsoft.UI.Xaml*.appx" | Select-Object -First 1).FullName
           if (-not $XamlAppxPath) { throw "Microsoft.UI.Xaml*.appx dependency not found!" }
-          & .\build\scripts\New-UnpackagedTerminalDistribution.ps1 -PortableMode -TerminalAppX $Package.FullName -XamlAppX $XamlAppxPath -Destination $outDir.FullName
+          & .\build\scripts\New-UnpackagedTerminalDistribution.ps1 -TerminalAppX $Package.FullName -XamlAppX $XamlAppxPath -Destination $outDir.FullName
           $zip = Get-ChildItem $outDir -Filter "*.zip" | Select-Object -First 1
           if (-not $zip) { throw "Unpackaged distribution ZIP not created!" }
           Write-Host "Extracting $($zip.FullName) into dist/..."
@@ -124,10 +124,49 @@ jobs:
           } else {
             Move-Item -Path "_extracted" -Destination "dist"
           }
+          if (Test-Path "dist\.portable") {
+            Remove-Item -LiteralPath "dist\.portable" -Force
+          }
           if (-not (Test-Path "dist\WindowsTerminal.exe")) {
             throw "WindowsTerminal.exe missing from staged dist directory!"
           }
+          if (-not (Test-Path "dist\Microsoft.UI.Xaml.dll")) {
+            throw "Microsoft.UI.Xaml.dll missing from staged dist directory!"
+          }
+          if (-not (Test-Path "dist\resources.pri")) {
+            throw "resources.pri missing from staged dist directory!"
+          }
           Get-ChildItem "dist" | Select-Object Name, Length
+
+      - name: Verify embedded SxS manifest and launch health
+        shell: pwsh
+        run: |
+          $mt = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter mt.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*\x64\mt.exe" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if ($mt) {
+            $manifestOut = Join-Path $env:RUNNER_TEMP "wt-embedded.manifest"
+            & $mt.FullName -inputresource:"dist\WindowsTerminal.exe;#1" -out:"$manifestOut"
+            if (Test-Path $manifestOut) {
+              $manifestText = Get-Content $manifestOut -Raw
+              Write-Host "=== Embedded SxS DLL references ==="
+              [regex]::Matches($manifestText, "file\s+name="([^"]+)"") | ForEach-Object { Write-Host "  $($_.Groups[1].Value)" }
+              Remove-Item -LiteralPath $manifestOut -Force -ErrorAction SilentlyContinue
+            }
+          }
+          $proc = Start-Process -FilePath (Resolve-Path "dist\WindowsTerminal.exe").Path -PassThru
+          Start-Sleep -Seconds 5
+          if ($proc.HasExited) {
+            Write-Host "WARNING: WindowsTerminal.exe exited early with code $($proc.ExitCode)"
+            Get-WinEvent -LogName Application -MaxEvents 15 -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match "WindowsTerminal" -or $_.LevelDisplayName -eq "Error" } |
+              Select-Object TimeCreated, Id, ProviderName, Message |
+              Format-List
+          } else {
+            Write-Host "Smoke test PASSED: WindowsTerminal.exe stayed alive (PID $($proc.Id))"
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Decode permanent signing certificate
         id: cert

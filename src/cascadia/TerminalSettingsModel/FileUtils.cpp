@@ -22,7 +22,8 @@ namespace winrt::Microsoft::Terminal::Settings::Model
         static auto portableMode = []() {
             std::filesystem::path modulePath{ wil::GetModuleFileNameW<std::wstring>(wil::GetModuleInstanceHandle()) };
             modulePath.replace_filename(PortableModeMarkerFile);
-            return std::filesystem::exists(modulePath);
+            std::error_code ec;
+            return std::filesystem::exists(modulePath, ec) && !ec;
         }();
         return portableMode;
     }
@@ -34,8 +35,13 @@ namespace winrt::Microsoft::Terminal::Settings::Model
             {
                 std::filesystem::path modulePath{ wil::GetModuleFileNameW<std::wstring>(wil::GetModuleInstanceHandle()) };
                 modulePath.replace_filename(PortableModeSettingsFolder);
-                std::filesystem::create_directories(modulePath);
-                return modulePath;
+                std::error_code ec;
+                std::filesystem::create_directories(modulePath, ec);
+                if (!ec)
+                {
+                    return modulePath;
+                }
+                // Fall back to %LOCALAPPDATA% when installed in a read-only location such as Program Files.
             }
 
             wil::unique_cotaskmem_string localAppDataFolder;
