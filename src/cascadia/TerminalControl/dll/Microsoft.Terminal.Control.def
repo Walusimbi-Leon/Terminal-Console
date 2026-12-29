@@ -1,0 +1,28 @@
+EXPORTS
+  ; WinRT ABI
+  DllCanUnloadNow = WINRT_CanUnloadNow                    PRIVATE
+  DllGetActivationFactory = WINRT_GetActivationFactory    PRIVATE
+
+  ; Flat C ABI
+  AvoidBuggyTSFConsoleFlags
+  CreateTerminal
+  DestroyTerminal
+  TerminalCalculateResize
+  TerminalCopySelectionToClipboard
+  TerminalDpiChanged
+  TerminalGetSelection
+  TerminalIsSelectionActive
+  TerminalPasteText
+  TerminalRegisterCopyToClipboardCallback
+  TerminalRegisterPasteRequestedCallback
+  TerminalRegisterScrollCallback
+  TerminalRegisterWriteCallback
+  TerminalSendCharEvent
+  TerminalSendKeyEvent
+  TerminalSendOutput
+  TerminalSetTheme
+  TerminalTriggerResize
+  TerminalTriggerResizeWithDimension
+  TerminalUserScroll
+
+  InteropQueueHandlerInvoke

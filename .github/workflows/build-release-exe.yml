@@ -1,0 +1,249 @@
+name: Build Terminal Console EXE and Publish Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_date:
+        description: 'Release date (defaults to YYYY.M.D UTC)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  XES_APPXMANIFESTVERSION: 0.0.1.0
+  XES_PACKAGEVERSIONNUMBER: 0.0.0.1-ci
+  WT_BRANDING: Release
+  BUILD_CONFIGURATION: Release
+  ARCH: x64
+
+jobs:
+  build-and-release:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $dateStr = "${{ github.event.inputs.release_date }}"
+          if ([string]::IsNullOrWhiteSpace($dateStr)) {
+            $dateStr = (Get-Date).ToUniversalTime().ToString("yyyy.M.d")
+          }
+          $now = (Get-Date).ToUniversalTime()
+          $repoName = "${{ github.repository }}".Split("/")[-1]
+          $appVer = "1.$($now.Year % 100).$($now.Month)$($now.Day.ToString('00')).0"
+          "release_date=$dateStr" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "repo_name=$repoName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag_name=Version-$dateStr" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "release_title=$repoName Version-$dateStr" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "app_version=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "XES_APPXMANIFESTVERSION=$appVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "XES_PACKAGEVERSIONNUMBER=$dateStr" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Discover Visual Studio
+        shell: pwsh
+        run: |
+          $vsWhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $devShell = & $vsWhere -products * -latest -prerelease -find **\*DevShell.dll | Select-Object -First 1
+          if (-not $devShell) { throw "Could not find Visual Studio DevShell.dll" }
+          $instance = & $vsWhere -path $devShell -property instanceId
+          "VS_INSTANCE=$instance" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VS_DEVSHELL=$devShell" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Found VS instance=$instance devShell=$devShell"
+
+      - name: Setup NuGet
+        uses: nuget/setup-nuget@v2
+
+      - name: Cache vcpkg artifacts
+        uses: actions/cache@v4
+        with:
+          path: obj/*/vcpkg
+          key: vcpkg-x64-${{ hashFiles('vcpkg.json') }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: packages
+          key: nuget-${{ hashFiles('dep/nuget/packages.config') }}
+
+      - name: Restore NuGet packages
+        shell: pwsh
+        run: |
+          Import-Module $env:VS_DEVSHELL
+          Enter-VsDevShell $env:VS_INSTANCE -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+          & msbuild OpenConsole.slnx `
+            /p:Platform=x64 `
+            /p:Configuration=${{ env.BUILD_CONFIGURATION }} `
+            /p:WindowsTerminalOfficialBuild=true `
+            /clp:Verbosity=Minimal `
+            /m /t:Restore
+          if ($LASTEXITCODE -ne 0) { throw "MSBuild restore failed with $LASTEXITCODE" }
+          & nuget restore dep/nuget/packages.config
+          if ($LASTEXITCODE -ne 0) { throw "NuGet restore failed with $LASTEXITCODE" }
+
+      - name: Build Terminal Console (x64 Release)
+        shell: pwsh
+        run: |
+          Import-Module $env:VS_DEVSHELL
+          Enter-VsDevShell $env:VS_INSTANCE -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+          & msbuild OpenConsole.slnx `
+            /p:Platform=x64 `
+            /p:Configuration=${{ env.BUILD_CONFIGURATION }} `
+            /p:WindowsTerminalOfficialBuild=true `
+            /p:WindowsTerminalBranding=${{ env.WT_BRANDING }} `
+            /p:OpenConsoleBuildUnsignedPackage=true `
+            /clp:Verbosity=Minimal `
+            /m
+          if ($LASTEXITCODE -ne 0) { throw "MSBuild failed with $LASTEXITCODE" }
+
+      - name: Package unpackaged distribution
+        shell: pwsh
+        run: |
+          $Package = (Get-ChildItem -Recurse -Filter "CascadiaPackage*.msix" | Select-Object -First 1)
+          if (-not $Package) { throw "CascadiaPackage*.msix not found!" }
+          Write-Host "Found MSIX: $($Package.FullName)"
+          .\build\scripts\Test-WindowsTerminalPackage.ps1 -Verbose -Path $Package.FullName
+          $outDir = New-Item -Type Directory "_artifacts" -Force
+          $XamlAppxPath = (Get-Item "src\cascadia\CascadiaPackage\AppPackages\*\Dependencies\x64\Microsoft.UI.Xaml*.appx" | Select-Object -First 1).FullName
+          if (-not $XamlAppxPath) { throw "Microsoft.UI.Xaml*.appx dependency not found!" }
+          & .\build\scripts\New-UnpackagedTerminalDistribution.ps1 -PortableMode -TerminalAppX $Package.FullName -XamlAppX $XamlAppxPath -Destination $outDir.FullName
+          $zip = Get-ChildItem $outDir -Filter "*.zip" | Select-Object -First 1
+          if (-not $zip) { throw "Unpackaged distribution ZIP not created!" }
+          Write-Host "Extracting $($zip.FullName) into dist/..."
+          New-Item -Type Directory "_extracted" -Force | Out-Null
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath "_extracted" -Force
+          $inner = Get-ChildItem "_extracted" -Directory | Select-Object -First 1
+          if ($inner) {
+            Move-Item -Path $inner.FullName -Destination "dist"
+          } else {
+            Move-Item -Path "_extracted" -Destination "dist"
+          }
+          if (-not (Test-Path "dist\WindowsTerminal.exe")) {
+            throw "WindowsTerminal.exe missing from staged dist directory!"
+          }
+          Get-ChildItem "dist" | Select-Object Name, Length
+
+      - name: Decode permanent signing certificate
+        id: cert
+        shell: pwsh
+        env:
+          SIGNING_CERT_PFX_BASE64: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_CERT_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:SIGNING_CERT_PASSWORD)) {
+            throw "Missing SIGNING_CERT_PFX_BASE64 or SIGNING_CERT_PASSWORD secret."
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "sgss-release-cert.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:SIGNING_CERT_PFX_BASE64))
+          "pfx_path=$pfxPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Sign application executables
+        shell: pwsh
+        env:
+          PFX_PATH: ${{ steps.cert.outputs.pfx_path }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*\x64\signtool.exe" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $targets = @(
+            "dist\WindowsTerminal.exe",
+            "dist\OpenConsole.exe",
+            "dist\wt.exe",
+            "dist\WindowsTerminalShellExt.dll"
+          )
+          foreach ($t in $targets) {
+            if (Test-Path $t) {
+              & $signtool.FullName sign /f $env:PFX_PATH /p $env:SIGNING_CERT_PASSWORD /fd sha256 /d "Terminal Console" /du "https://github.com/English-Hub1/Terminal-Console" /tr "http://timestamp.digicert.com" /td sha256 $t
+              if ($LASTEXITCODE -ne 0) {
+                & $signtool.FullName sign /f $env:PFX_PATH /p $env:SIGNING_CERT_PASSWORD /fd sha256 /d "Terminal Console" /du "https://github.com/English-Hub1/Terminal-Console" $t
+                if ($LASTEXITCODE -ne 0) { throw "signtool failed on $t" }
+              }
+            }
+          }
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+
+      - name: Build Windows Installer (.exe)
+        id: installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "/DMyAppVersion=${{ steps.meta.outputs.app_version }}" "installer\Terminal-Console-Setup.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
+          $builtExe = "installer\output\Terminal-Console-Setup.exe"
+          if (-not (Test-Path $builtExe)) { throw "Installer EXE not found at $builtExe" }
+          $outExe = "release-artifacts\${{ steps.meta.outputs.repo_name }}-Version-${{ steps.meta.outputs.release_date }}.exe"
+          Copy-Item -LiteralPath $builtExe -Destination $outExe -Force
+          "exe_path=$outExe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Sign installer (.exe)
+        shell: pwsh
+        env:
+          PFX_PATH: ${{ steps.cert.outputs.pfx_path }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+          EXE_PATH: ${{ steps.installer.outputs.exe_path }}
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*\x64\signtool.exe" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          & $signtool.FullName sign /f $env:PFX_PATH /p $env:SIGNING_CERT_PASSWORD /fd sha256 /d "Terminal Console Setup" /du "https://github.com/English-Hub1/Terminal-Console" /tr "http://timestamp.digicert.com" /td sha256 $env:EXE_PATH
+          if ($LASTEXITCODE -ne 0) {
+            & $signtool.FullName sign /f $env:PFX_PATH /p $env:SIGNING_CERT_PASSWORD /fd sha256 /d "Terminal Console Setup" /du "https://github.com/English-Hub1/Terminal-Console" $env:EXE_PATH
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed on installer" }
+          }
+          Get-Item $env:EXE_PATH | Select-Object Name, Length
+
+      - name: Remove decoded certificate from runner
+        if: always()
+        shell: pwsh
+        env:
+          PFX_PATH: ${{ steps.cert.outputs.pfx_path }}
+        run: |
+          if ($env:PFX_PATH -and (Test-Path $env:PFX_PATH)) {
+            Remove-Item -LiteralPath $env:PFX_PATH -Force
+          }
+
+      - name: Create GitHub Release with EXE
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: ${{ steps.meta.outputs.release_title }}
+          body: |
+            Automated signed Windows x64 release of **${{ steps.meta.outputs.release_title }}**.
+
+            ### Highlights
+            - Rebranded to **Terminal Console** with custom multi-size **SGSS** app icons
+            - Unique Windows installer AppId (`{63A8C5B3-A27E-45A4-9F4E-3AE0CD2F8D73}`)
+            - Digitally signed using the permanent SGSS release certificate stored in encrypted GitHub Actions secrets
+            - Fast GPU-accelerated tabs, panes, Unicode/UTF-8 text rendering, themes, and multi-shell profiles
+
+            ### Connect & Support SGSS
+            - **Donate / Support Developer:** https://donate-to-sgss.pages.dev/
+            - **Amazon Author Page:** https://www.amazon.com/author/walusimbileon
+            - **GitHub:** https://www.github.com/Walusimbi-Leon
+            - **LinkedIn:** https://www.linkedin.com/in/walusimbileon
+            - **SGSS on LinkedIn:** https://www.linkedin.com/company/sgss-org
+            - **Discord Community:** https://discord.gg/sRdgEJmDwp
+            - **Email:** walusimbileon2@gmail.com
+          files: ${{ steps.installer.outputs.exe_path }}
+          draft: false
+          prerelease: false
