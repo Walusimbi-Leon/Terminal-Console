@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/English-Hub1/Terminal-Console/releases/latest"><strong>Download Latest Windows Installer (.exe)</strong></a> &bull;
+  <a href="https://github.com/Walusimbi-Leon/Terminal-Console/releases/latest"><strong>Download Latest Windows Installer (.exe)</strong></a> &bull;
   <a href="https://donate-to-sgss.pages.dev/"><strong>Donate / Support SGSS</strong></a> &bull;
   <a href="https://discord.gg/sRdgEJmDwp"><strong>Join Discord</strong></a>
 </p>
@@ -35,7 +35,7 @@
 
 ## Basic Usage
 
-1. Download and run the signed installer (`Terminal-Console-Version-*.exe`) from the [Releases](https://github.com/English-Hub1/Terminal-Console/releases) page.
+1. Download and run the signed installer (`Terminal-Console-Version-*.exe`) from the [Releases](https://github.com/Walusimbi-Leon/Terminal-Console/releases) page.
 2. Launch **Terminal Console** from the Start Menu or desktop shortcut.
 3. Click the **`+`** button or press `Ctrl+Shift+T` to open new tabs, or use `Alt+Shift++` / `Alt+Shift+-` to split panes.
 4. Press `Ctrl+,` to open **Settings** and customize profiles, color schemes, fonts, and shortcuts.
